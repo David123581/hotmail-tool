@@ -405,6 +405,81 @@ export default function Home() {
     }
   };
 
+
+
+  // --- Device Code Flow Logic ---
+  const [deviceCodeData, setDeviceCodeData] = useState<any>(null);
+
+  const startGetTokenFlow = async () => {
+    try {
+      const res = await fetch('/api/auth/device-code', { method: 'POST' });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+
+      setDeviceCodeData(data);
+      pollForToken(data);
+    } catch (e: any) {
+      alert("Lỗi lấy mã: " + e.message);
+    }
+  };
+
+  const pollForToken = async (deviceData: any) => {
+    const interval = setInterval(async () => {
+      if (!document.body.contains(document.getElementById('device-modal'))) {
+        // Stop if modal closed (simple check, or use state ref)
+        // Ideally rely on state, but interval captures closure.
+        // We will check inside response loop
+      }
+
+      try {
+        const res = await fetch('/api/auth/poll-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ device_code: deviceData.device_code, client_id: deviceData.client_id })
+        });
+        const data = await res.json();
+
+        if (data.status === 'success') {
+          clearInterval(interval);
+          setDeviceCodeData(null);
+
+          setAccountData((prev: string) => {
+            const lines = prev.split('\n');
+            const targetEmail = data.email ? data.email.toLowerCase() : '';
+            let found = false;
+
+            const newLines = lines.map(line => {
+              const parts = line.trim().split('|');
+              if (parts.length >= 2 && parts[0].toLowerCase() === targetEmail) {
+                found = true;
+                // Preserve Email|Password, replace/append Token|ClientID
+                return `${parts[0]}|${parts[1]}|${data.refresh_token}|${data.client_id}`;
+              }
+              return line;
+            });
+
+            if (found) {
+              return newLines.join('\n');
+            } else {
+              // Fallback if email not found in list (append new line)
+              // If email is unknown (rare), just append token
+              return prev + (prev.endsWith('\n') ? '' : '\n') +
+                (targetEmail ? `${targetEmail}|???|` : '') +
+                `${data.refresh_token}|${data.client_id}`;
+            }
+          });
+
+          alert(`Đã lấy Token thành công cho ${data.email || 'tài khoản'}! Check dòng tương ứng.`);
+        } else if (data.error && data.error !== 'authorization_pending') {
+          clearInterval(interval);
+          // alert("Lỗi/Hết hạn: " + data.error);
+        }
+      } catch (e) {
+        // ignore network glitches
+      }
+    }, 5000); // Check every 5s
+  };
+
   const countInputLines = accountData.split('\n').filter(l => l.trim()).length;
 
   return (
@@ -444,6 +519,42 @@ export default function Home() {
         </div>
       )}
 
+      {/* Device Code Modal */}
+      {
+        deviceCodeData && (
+          <div id="device-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 text-center">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden p-8 space-y-6">
+              <div className="flex justify-center">
+                <div className="bg-blue-100 p-4 rounded-full">
+                  <svg className="w-10 h-10 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                </div>
+              </div>
+
+              <h3 className="text-2xl font-black text-slate-800">Đăng nhập Microsoft</h3>
+
+              <div className="space-y-4">
+                <p className="text-sm text-slate-500">Bước 1: Copy mã bên dưới</p>
+                <div className="bg-slate-100 p-4 rounded-xl border-2 border-slate-200 text-3xl font-mono font-black tracking-widest text-center select-all cursor-pointer hover:bg-slate-200 transition"
+                  onClick={() => { navigator.clipboard.writeText(deviceCodeData.user_code); alert("Đã copy mã!"); }}
+                >
+                  {deviceCodeData.user_code}
+                </div>
+
+                <p className="text-sm text-slate-500">Bước 2: Mở link và dán mã vào</p>
+                <a href={deviceCodeData.verification_uri} target="_blank" className="block w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-xl transition shadow-lg hover:shadow-blue-500/30">
+                  🔗 Mở trang nhập mã Microsoft
+                </a>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100">
+                <p className="text-xs text-slate-400 animate-pulse font-bold">Tool đang chờ bạn đăng nhập...</p>
+              </div>
+              <button onClick={() => setDeviceCodeData(null)} className="text-red-500 text-xs font-bold hover:underline">Hủy bỏ</button>
+            </div>
+          </div>
+        )
+      }
+
       {/* Top Header Branding */}
       <div className="bg-white py-4 text-center border-b-4 border-blue-600 shadow-lg relative overflow-hidden">
         {/* Ad Banner Scrolling */}
@@ -463,10 +574,10 @@ export default function Home() {
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 py-8 space-y-8">
+      <div className="max-w-7xl mx-auto px-3 md:px-4 py-4 md:py-8 space-y-6 md:space-y-8">
         {/* Tabs (3D Style) */}
-        <div className="flex space-x-2 border-b-2 border-slate-200 pb-1">
-          {['hotmail', 'mailtm', 'emailfake', 'checklive', 'gmail'].map(tab => (
+        <div className="flex space-x-2 border-b-2 border-slate-200 pb-1 overflow-x-auto whitespace-nowrap pb-2 md:pb-1 scrollbar-hide">
+          {['hotmail', 'mailtm', 'emailfake', 'checklive', 'gmail', 'guide'].map(tab => (
             <button
               key={tab}
               className={`px-6 py-3 rounded-t-xl font-bold text-sm transition-all transform duration-200 border-x border-t
@@ -480,6 +591,7 @@ export default function Home() {
               {tab === 'emailfake' && '🕵️ EmailFake'}
               {tab === 'checklive' && '⚡ Check Live Hotmail'}
               {tab === 'gmail' && 'G Check Live Gmail'}
+              {tab === 'guide' && '📘 Hướng dẫn'}
             </button>
           ))}
         </div>
@@ -504,22 +616,36 @@ export default function Home() {
                 onChange={(e) => setAccountData(e.target.value)}
               ></textarea>
 
-              <div
-                className="mt-6 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-700 hover:to-blue-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 transition-all cursor-pointer text-center active:scale-95"
-                onClick={activeTab === 'hotmail' ? handleStart : handleStartCheckLive}
-              >
-                {!isProcessing ? (
-                  <span className="flex items-center justify-center gap-2 text-lg">
-                    🚀 {activeTab === 'hotmail' ? 'BẮT ĐẦU QUÉT MAIL' : 'BẮT ĐẦU CHECK LIVE'}
-                  </span>
-                ) : (
-                  <span className="flex items-center justify-center gap-2 text-lg">
-                    <svg className="animate-spin h-6 w-6 text-white" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-                    ĐANG XỬ LÝ...
-                  </span>
+              <div className="mt-6 flex flex-col md:flex-row gap-4 justify-center">
+                <div
+                  className="bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-700 hover:to-blue-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 transition-all cursor-pointer text-center active:scale-95 flex-1"
+                  onClick={activeTab === 'hotmail' ? handleStart : handleStartCheckLive}
+                >
+                  {!isProcessing ? (
+                    <span className="flex items-center justify-center gap-2 text-lg">
+                      🚀 {activeTab === 'hotmail' ? 'BẮT ĐẦU QUÉT MAIL' : 'BẮT ĐẦU CHECK LIVE'}
+                    </span>
+                  ) : (
+                    <span className="flex items-center justify-center gap-2 text-lg">
+                      <svg className="animate-spin h-6 w-6 text-white" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                      ĐANG XỬ LÝ...
+                    </span>
+                  )}
+                </div>
+
+                {activeTab === 'hotmail' && (
+                  <div
+                    className="bg-slate-800 hover:bg-slate-900 text-white font-bold py-4 px-6 rounded-xl shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 transition-all cursor-pointer text-center active:scale-95 flex items-center justify-center gap-2"
+                    onClick={startGetTokenFlow}
+                  >
+                    🔑 Lấy Token
+                  </div>
                 )}
               </div>
+
+
             </div>
+
 
             {/* Results Hotmail */}
             {processedAccounts.length > 0 && (
@@ -760,6 +886,104 @@ export default function Home() {
           </div>
         )}
 
+        {/* TAB CONTENT: HƯỚNG DẪN */}
+        {activeTab === 'guide' && (
+          <div className="bg-white rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.08)] p-5 md:p-10 space-y-8 md:space-y-12">
+
+            {/* Header Guide */}
+            <div className="text-center space-y-2">
+              <h2 className="text-2xl md:text-3xl font-black text-slate-800 uppercase tracking-tight">Hướng Dẫn Sử Dụng Tool</h2>
+              <p className="text-slate-500 font-medium">Bí kíp sử dụng tool hiệu quả nhất của David Nguyễn</p>
+            </div>
+
+            {/* Section 1: Check Hotmail & Get Token */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              <div className="bg-slate-50 p-6 rounded-2xl border border-slate-100">
+                <div className="flex items-center gap-3 mb-4">
+                  <span className="bg-blue-600 text-white p-2 rounded-lg text-xl">📬</span>
+                  <h3 className="font-bold text-xl text-slate-800">Chức Năng Đọc Hotmail</h3>
+                </div>
+                <ul className="space-y-3 text-slate-600 text-sm leading-relaxed">
+                  <li className="flex gap-2">
+                    <span className="text-blue-500 font-bold">•</span>
+                    <span><strong>Định dạng nhập:</strong> Mỗi dòng 1 acc theo dạng <code>Email|Pass</code> hoặc <code>Email|Pass|MailKhoiPhuc</code>.</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="text-blue-500 font-bold">•</span>
+                    <span><strong>Tác dụng:</strong> Tool sẽ tự login, tìm mail mới nhất, lấy Code (Facebook/Instagram/Netflix...) và hiển thị ra màn hình.</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="text-blue-500 font-bold">•</span>
+                    <span><strong>Xem nội dung:</strong> Bấm vào từng dòng kết quả để xem toàn bộ nội dung mail (HTML).</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div className="bg-yellow-50 p-6 rounded-2xl border border-yellow-100 relative overflow-hidden">
+                <div className="absolute top-0 right-0 bg-yellow-400 text-yellow-900 text-[10px] font-bold px-2 py-1 rounded-bl-lg">QUAN TRỌNG</div>
+                <div className="flex items-center gap-3 mb-4">
+                  <span className="bg-yellow-500 text-white p-2 rounded-lg text-xl">🔑</span>
+                  <h3 className="font-bold text-xl text-slate-800">Chức Năng "Lấy Token"</h3>
+                </div>
+                <div className="space-y-4 text-sm text-slate-700">
+                  <p><strong>Tại sao cần Token?</strong></p>
+                  <p className="opacity-80 leading-relaxed">
+                    Khi đăng nhập nhiều lần hoặc sai pass, Microsoft sẽ chặn login thường (bắt Verify điện thoại/Email).
+                    Token giúp Tool đăng nhập <strong>dưới quyền của bạn</strong> (đã được cấp phép) mà không cần nhập lại Pass nhiều lần.
+                  </p>
+
+                  <div className="bg-white/60 p-4 rounded-xl border border-yellow-200/50">
+                    <p className="font-bold mb-2 text-yellow-800">Cách Lấy Token:</p>
+                    <ol className="list-decimal list-inside space-y-1 ml-1 text-slate-600">
+                      <li>Nhập <code>Email|Pass</code> vào ô nhập liệu.</li>
+                      <li>Bấm nút <strong>🔑 Lấy Token</strong> (chỉ hiện ở Tab Hotmail).</li>
+                      <li>Copy mã Code hiện ra → Bấm vào Link Microsoft.</li>
+                      <li>Dán mã → Đăng nhập tài khoản Hotmail đó → Chọn <strong>Accept (Đồng ý)</strong>.</li>
+                      <li>Quay lại Tool, Token sẽ tự điền vào sau dòng Email của bạn.</li>
+                    </ol>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <hr className="border-slate-100" />
+
+            {/* Section 2: Other Features */}
+            <div className="space-y-6">
+              <h3 className="font-bold text-xl text-slate-800 flex items-center gap-2">
+                <span>💡</span> Các Chức Năng Khác
+              </h3>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* Mail.tm */}
+                <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm hover:shadow-md transition">
+                  <h4 className="font-bold text-slate-700 mb-2">📧 Mail.tm (Temp Mail)</h4>
+                  <p className="text-xs text-slate-500 leading-5">
+                    Tạo email ảo nhanh chóng hoặc đăng nhập mail ảo có sẵn (Domain mail.tm). Nhận mail cực nhanh, thích hợp reg acc clone.
+                  </p>
+                </div>
+
+                {/* EmailFake */}
+                <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm hover:shadow-md transition">
+                  <h4 className="font-bold text-slate-700 mb-2">🕵️ EmailFake.com</h4>
+                  <p className="text-xs text-slate-500 leading-5">
+                    Tích hợp iframe trang EmailFake.com để lấy email ảo đa dạng domain hơn mà không cần mở tab mới.
+                  </p>
+                </div>
+
+                {/* Check Live */}
+                <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm hover:shadow-md transition">
+                  <h4 className="font-bold text-slate-700 mb-2">⚡ Check Live Hotmail/Gmail</h4>
+                  <p className="text-xs text-slate-500 leading-5">
+                    Kiểm tra trạng thái tài khoản (Sống/Chết) hàng loạt. Tự động lọc trùng và xuất kết quả theo từng loại.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        )}
+
         {/* Footer */}
         <div className="text-center text-xs text-slate-400 mt-12 pb-8 pt-8 border-t border-slate-200">
           <p className="font-bold text-slate-600 text-sm">Copyright © 2026 David Nguyễn. All rights reserved.</p>
@@ -767,6 +991,6 @@ export default function Home() {
           <p className="mt-4 text-[10px] text-slate-300 uppercase tracking-widest">Premium Tool System v1.6.2</p>
         </div>
       </div>
-    </div>
+    </div >
   );
 }
